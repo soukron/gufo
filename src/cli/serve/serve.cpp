@@ -1856,7 +1856,7 @@ int RunServe(std::span<const char* const> args) {
                                std::chrono::milliseconds::max().count()) ||
         (stall_timeout_ms != 0 && stall_timeout_ms < kMinStallTimeoutMs) ||
         state_wait_limit_ms > static_cast<std::uint64_t>(
-                                 std::chrono::milliseconds::max().count()) ||
+                                  std::chrono::milliseconds::max().count()) ||
         !sampling_valid) {
       std::cerr << "Error: sampling and scheduling limits are invalid\n";
       return 2;

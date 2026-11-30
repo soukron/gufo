@@ -4422,8 +4422,7 @@ void TestSharedStateWaitLimitPreemptsYoungestPaused() {
   Expect(!waited.cancelled && waited.tokens.size() == 1,
          "the waiter reserves once state frees");
   const auto finished = older.Wait();
-  Expect(!finished.cancelled &&
-             finished.tokens.size() == 16384 - 13000,
+  Expect(!finished.cancelled && finished.tokens.size() == 16384 - 13000,
          "the older request decodes to the end of the context");
   const auto after = scheduler->SharedStateSnapshot();
   Expect(after && after->preemptions == 1 && after->wait_timeouts == 0,

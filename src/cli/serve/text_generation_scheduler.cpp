@@ -1433,10 +1433,9 @@ struct TextGenerationScheduler::Impl {
           ++it;
           continue;
         }
-        const auto waited =
-            request->memory_wait_start &&
-            Clock::now() - *request->memory_wait_start >=
-                scheduler_policy.state_wait_limit;
+        const auto waited = request->memory_wait_start &&
+                            Clock::now() - *request->memory_wait_start >=
+                                scheduler_policy.state_wait_limit;
         if (scheduler_policy.state_wait_limit.count() > 0 && waited) {
           LogStateWait(*request, "state_wait_timeout");
           if (!paused.empty()) {
@@ -1444,19 +1443,17 @@ struct TextGenerationScheduler::Impl {
             return;
           }
           state_wait_timeouts.fetch_add(1, std::memory_order_relaxed);
-          CompleteFailure(request, std::make_exception_ptr(TextGenerationError(
-                                         TextGenerationErrorCode::
-                                             kInsufficientMemory,
-                                         "waited " +
-                                             std::to_string(
-                                                 std::chrono::duration_cast<
-                                                     std::chrono::milliseconds>(
-                                                         Clock::now() -
-                                                             *request
-                                                                 ->memory_wait_start)
-                                                             .count()) +
-                                             " ms for shared session state; "
-                                             "retry when a session is idle")));
+          CompleteFailure(
+              request,
+              std::make_exception_ptr(TextGenerationError(
+                  TextGenerationErrorCode::kInsufficientMemory,
+                  "waited " +
+                      std::to_string(
+                          std::chrono::duration_cast<std::chrono::milliseconds>(
+                              Clock::now() - *request->memory_wait_start)
+                              .count()) +
+                      " ms for shared session state; "
+                      "retry when a session is idle")));
           it = waiting.erase(it);
           continue;
         }
