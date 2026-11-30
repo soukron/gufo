@@ -1523,6 +1523,9 @@ gufo_shared_state_pauses_total 2
 # HELP gufo_shared_state_preemptions_total Requests stopped with memory_pressure so others could continue
 # TYPE gufo_shared_state_preemptions_total counter
 gufo_shared_state_preemptions_total 1
+# HELP gufo_shared_state_wait_timeouts_total Requests failed after outliving the state-wait limit with no paused request left to stop
+# TYPE gufo_shared_state_wait_timeouts_total counter
+gufo_shared_state_wait_timeouts_total 0
 === shared state and prompt budget ===
 # HELP gufo_device_lost_total Confirmed GPU context losses
 # TYPE gufo_device_lost_total counter
@@ -1638,6 +1641,9 @@ gufo_shared_state_pauses_total 2
 # HELP gufo_shared_state_preemptions_total Requests stopped with memory_pressure so others could continue
 # TYPE gufo_shared_state_preemptions_total counter
 gufo_shared_state_preemptions_total 1
+# HELP gufo_shared_state_wait_timeouts_total Requests failed after outliving the state-wait limit with no paused request left to stop
+# TYPE gufo_shared_state_wait_timeouts_total counter
+gufo_shared_state_wait_timeouts_total 0
 # HELP gufo_prompt_state_budget_bytes Host RAM prompt state may claim before admission refuses
 # TYPE gufo_prompt_state_budget_bytes gauge
 gufo_prompt_state_budget_bytes 4096

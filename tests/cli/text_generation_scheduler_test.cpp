@@ -4381,32 +4381,32 @@ void TestSharedStatePausesThenPreempts() {
          "both requests paused before one was stopped");
 }
 
-// A cold waiter that outlives the state-wait limit forces progress instead of
-// waiting for the paused requests to free state on their own: the youngest
-// paused one stops retryably, the waiter reserves, and the older one decodes
-// to the end of the context.
+// The state-wait limit bounds a cold waiter: the two long prompts decode to
+// the end of the context and pause, a third prompt waits for their state, and
+// the youngest paused one stops retryably so the waiter can reserve while the
+// older one still decodes to the end of the context.
 void TestSharedStateWaitLimitPreemptsYoungestPaused() {
   constexpr std::size_t kPage = gufo::mem::kPageBytes;
   auto control = std::make_shared<FakeControl>();
-  control->max_context = 16384;  // 16 pages at full context
+  control->max_context = 32768;  // 32 pages at full context
+  control->shared_fixed_bytes = 8 * kPage;
   control->shared_full_sessions = 2;
   TextSchedulerPolicy policy;
   policy.state_wait_limit = std::chrono::milliseconds{1000};
   auto scheduler = MakeScheduler(control, 4, 0, policy);
   const auto shared = scheduler->SharedStateSnapshot();
-  Expect(shared && shared->shared_bytes == 32 * kPage,
-         "four sessions share two full contexts of state");
+  Expect(shared && shared->shared_bytes == 48 * kPage,
+         "fixed state of every session comes out of the shared state");
 
   control->block_prefill_label = 1;
   auto hold = scheduler->Submit({1, 2}, 1, 0.0F);
   control->WaitForPrefill(1);
   // Two long prompts decode toward the context end: the shared state runs
   // out and both pause, so neither frees state on its own.
-  auto older = scheduler->Submit(LabeledPrompt(20, 13000), 0, 0.0F);
-  auto younger = scheduler->Submit(LabeledPrompt(21, 13000), 0, 0.0F);
-  // The third long prompt cannot fit beside the first two: it waits for
-  // state and outlives the limit before the paused requests could finish.
-  auto waiter = scheduler->Submit(LabeledPrompt(22, 13000), 1, 0.0F);
+  auto older = scheduler->Submit(LabeledPrompt(20, 1000), 0, 0.0F);
+  auto younger = scheduler->Submit(LabeledPrompt(21, 1000), 0, 0.0F);
+  // The third prompt cannot fit beside the first two: it waits for state.
+  auto waiter = scheduler->Submit(LabeledPrompt(22, 1000), 1, 0.0F);
   control->ReleasePrefill();
   (void)hold.Wait();
   bool preempted = false;
@@ -4422,7 +4422,7 @@ void TestSharedStateWaitLimitPreemptsYoungestPaused() {
   Expect(!waited.cancelled && waited.tokens.size() == 1,
          "the waiter reserves once state frees");
   const auto finished = older.Wait();
-  Expect(!finished.cancelled && finished.tokens.size() == 16384 - 13000,
+  Expect(!finished.cancelled && finished.tokens.size() == 32768 - 1000,
          "the older request decodes to the end of the context");
   const auto after = scheduler->SharedStateSnapshot();
   Expect(after && after->preemptions == 1 && after->wait_timeouts == 0,
