@@ -4381,6 +4381,55 @@ void TestSharedStatePausesThenPreempts() {
          "both requests paused before one was stopped");
 }
 
+// A cold waiter that outlives the state-wait limit forces progress instead of
+// waiting for the paused requests to free state on their own: the youngest
+// paused one stops retryably, the waiter reserves, and the older one decodes
+// to the end of the context.
+void TestSharedStateWaitLimitPreemptsYoungestPaused() {
+  constexpr std::size_t kPage = gufo::mem::kPageBytes;
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 16384;  // 16 pages at full context
+  control->shared_full_sessions = 2;
+  TextSchedulerPolicy policy;
+  policy.state_wait_limit = std::chrono::milliseconds{1000};
+  auto scheduler = MakeScheduler(control, 4, 0, policy);
+  const auto shared = scheduler->SharedStateSnapshot();
+  Expect(shared && shared->shared_bytes == 32 * kPage,
+         "four sessions share two full contexts of state");
+
+  control->block_prefill_label = 1;
+  auto hold = scheduler->Submit({1, 2}, 1, 0.0F);
+  control->WaitForPrefill(1);
+  // Two long prompts decode toward the context end: the shared state runs
+  // out and both pause, so neither frees state on its own.
+  auto older = scheduler->Submit(LabeledPrompt(20, 13000), 0, 0.0F);
+  auto younger = scheduler->Submit(LabeledPrompt(21, 13000), 0, 0.0F);
+  // The third long prompt cannot fit beside the first two: it waits for
+  // state and outlives the limit before the paused requests could finish.
+  auto waiter = scheduler->Submit(LabeledPrompt(22, 13000), 1, 0.0F);
+  control->ReleasePrefill();
+  (void)hold.Wait();
+  bool preempted = false;
+  try {
+    (void)younger.Wait();
+  } catch (const TextGenerationError& error) {
+    preempted = error.code() == TextGenerationErrorCode::kMemoryPressure &&
+                error.http_status() == 503 && error.retryable();
+  }
+  Expect(preempted,
+         "the youngest paused request stops retryably for the waiting one");
+  const auto waited = waiter.Wait();
+  Expect(!waited.cancelled && waited.tokens.size() == 1,
+         "the waiter reserves once state frees");
+  const auto finished = older.Wait();
+  Expect(!finished.cancelled &&
+             finished.tokens.size() == 16384 - 13000,
+         "the older request decodes to the end of the context");
+  const auto after = scheduler->SharedStateSnapshot();
+  Expect(after && after->preemptions == 1 && after->wait_timeouts == 0,
+         "the timeout resolves as a preemption, not a failed waiter");
+}
+
 void TestPromptStateAdmissionBudget() {
   auto control = std::make_shared<FakeControl>();
   control->max_context = 256;
@@ -4631,6 +4680,7 @@ int main() {
   TestZeroPendingLimitsAdmitOnlyFreeSessions();
   TestSharedStateWaitsInOrder();
   TestSharedStatePausesThenPreempts();
+  TestSharedStateWaitLimitPreemptsYoungestPaused();
   TestRestoreCopiesRunBesideDecoders();
   TestPromptStateAdmissionBudget();
   TestPromptAdmissionTracksLiveHeadroom();

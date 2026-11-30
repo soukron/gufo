@@ -1413,9 +1413,13 @@ struct TextGenerationScheduler::Impl {
   /// passes the oldest, so a long prompt is not starved by short ones. They
   /// wait as requests wait for a session, until their deadline: state frees
   /// as running requests end, and a waiter fits once nothing else runs
-  /// (Submit refuses one that never would).
+  /// (Submit refuses one that never would). Once the oldest waiter outlives
+  /// `state_wait_limit`, it stops the youngest paused request for its state
+  /// (paused requests are between rounds, so stopping one costs no device
+  /// work), or it fails retryably when nothing paused can be stopped.
   void UpdateMemoryWaiters(
-      std::deque<std::shared_ptr<ScheduledRequest>>& waiting) {
+      std::deque<std::shared_ptr<ScheduledRequest>>& waiting,
+      std::deque<std::shared_ptr<ScheduledRequest>>& paused) {
     for (auto it = waiting.begin(); it != waiting.end();) {
       const auto request = *it;
       if (!request->memory_waiting || IsTerminal(request)) {
@@ -1427,6 +1431,33 @@ struct TextGenerationScheduler::Impl {
           LogStateWait(*request, "state_wait_end");
           request->memory_waiting = false;
           ++it;
+          continue;
+        }
+        const auto waited =
+            request->memory_wait_start &&
+            Clock::now() - *request->memory_wait_start >=
+                scheduler_policy.state_wait_limit;
+        if (scheduler_policy.state_wait_limit.count() > 0 && waited) {
+          LogStateWait(*request, "state_wait_timeout");
+          if (!paused.empty()) {
+            PreemptForState(paused);
+            return;
+          }
+          state_wait_timeouts.fetch_add(1, std::memory_order_relaxed);
+          CompleteFailure(request, std::make_exception_ptr(TextGenerationError(
+                                         TextGenerationErrorCode::
+                                             kInsufficientMemory,
+                                         "waited " +
+                                             std::to_string(
+                                                 std::chrono::duration_cast<
+                                                     std::chrono::milliseconds>(
+                                                         Clock::now() -
+                                                             *request
+                                                                 ->memory_wait_start)
+                                                             .count()) +
+                                             " ms for shared session state; "
+                                             "retry when a session is idle")));
+          it = waiting.erase(it);
           continue;
         }
         return;
@@ -1507,12 +1538,13 @@ struct TextGenerationScheduler::Impl {
              std::deque<std::shared_ptr<ScheduledRequest>>& decoding,
              std::deque<std::shared_ptr<ScheduledRequest>>& capturing,
              std::deque<std::shared_ptr<ScheduledRequest>>& waiting,
+             std::deque<std::shared_ptr<ScheduledRequest>>& paused,
              const std::stop_token& stop_token) {
     UpdateWaiting(waiting, !prefilling.empty() || !decoding.empty() ||
                                !capturing.empty());
     const bool shared_state = runner_pool->shared_state();
     if (shared_state)
-      UpdateMemoryWaiters(waiting);
+      UpdateMemoryWaiters(waiting, paused);
     const std::array<const std::deque<std::shared_ptr<ScheduledRequest>>*, 2>
         residents{&prefilling, &capturing};
     // Captures retain their runner lease until decoding resumes.
@@ -2594,7 +2626,7 @@ struct TextGenerationScheduler::Impl {
       // Running requests keep their state before new ones take any.
       if (shared_state)
         ExtendDecodeState(decoding, paused);
-      Admit(prefilling, decoding, capturing, waiting, stop_token);
+      Admit(prefilling, decoding, capturing, waiting, paused, stop_token);
       if (device_lost.load(std::memory_order_acquire))
         break;
       if (!paused.empty() && prefilling.empty() && decoding.empty() &&
@@ -2781,6 +2813,8 @@ struct TextGenerationScheduler::Impl {
   std::atomic<std::uint64_t> state_waits{0};
   std::atomic<std::uint64_t> state_pauses{0};
   std::atomic<std::uint64_t> state_preemptions{0};
+  // Waiters that outlived `state_wait_limit` with no paused request to stop.
+  std::atomic<std::uint64_t> state_wait_timeouts{0};
   std::jthread worker;
   std::jthread stall_monitor;
 };
@@ -3018,6 +3052,8 @@ TextGenerationScheduler::SharedStateSnapshot() const {
       .waits = impl_->state_waits.load(std::memory_order_relaxed),
       .pauses = impl_->state_pauses.load(std::memory_order_relaxed),
       .preemptions = impl_->state_preemptions.load(std::memory_order_relaxed),
+      .wait_timeouts =
+          impl_->state_wait_timeouts.load(std::memory_order_relaxed),
   };
 }
 

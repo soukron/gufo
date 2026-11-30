@@ -360,6 +360,9 @@ public:
     std::uint64_t waits{0};
     std::uint64_t pauses{0};
     std::uint64_t preemptions{0};
+    /// Requests failed after outliving `state_wait_limit` with no paused
+    /// request left to stop for them.
+    std::uint64_t wait_timeouts{0};
   };
   [[nodiscard]] virtual std::optional<SharedState> shared_state() const {
     return std::nullopt;

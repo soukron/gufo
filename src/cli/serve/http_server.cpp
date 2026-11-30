@@ -1177,6 +1177,7 @@ HttpResponse LlamaMetrics(TextGenerationBackend& b) {
     metrics.shared_state.waits.Set(shared->waits);
     metrics.shared_state.pauses.Set(shared->pauses);
     metrics.shared_state.preemptions.Set(shared->preemptions);
+    metrics.shared_state.wait_timeouts.Set(shared->wait_timeouts);
   }
   const auto budget = b.prompt_admission_budget();
   metrics.prompt_state.Show(budget.has_value());

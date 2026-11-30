@@ -50,6 +50,12 @@ struct TextSchedulerPolicy {
   /// pending capture for this long is reported as a lost device. Zero
   /// disables it.
   std::chrono::milliseconds stall_timeout{0};
+  /// Longest a request may wait for shared session state (state_wait). Once
+  /// the oldest waiter outlives it, the scheduler stops the youngest paused
+  /// request so it can reserve, or fails the waiter retryably with
+  /// kInsufficientMemory when nothing paused can be stopped. Zero leaves the
+  /// wait unbounded: it ends when running requests free state.
+  std::chrono::milliseconds state_wait_limit{0};
   bool log_progress{false};
   /// Internal prompt granularity of the scheduling policy
   /// (sched::kPrefillUnitTokens); tests shrink it to keep prompts small.

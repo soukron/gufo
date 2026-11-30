@@ -2092,6 +2092,30 @@ std::size_t TextRunnerPool::MaxPromptTokens() const {
   return low > 0 ? low - 1 : 0;
 }
 
+namespace {
+// Waiters retry on every scheduler turn, so the shortfall log is throttled to
+// one line per interval: it says the wait is unaffordable right now, not why.
+std::atomic<std::int64_t> g_state_wait_shortfall_log_at_ms{0};
+
+void LogStateWaitShortfall(std::size_t needed_bytes, std::size_t chargeable,
+                           std::size_t reclaimable) {
+  const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+  auto last = g_state_wait_shortfall_log_at_ms.load(std::memory_order_relaxed);
+  if (now_ms < last + 5000)
+    return;
+  if (!g_state_wait_shortfall_log_at_ms.compare_exchange_strong(
+          last, now_ms, std::memory_order_relaxed))
+    return;
+  Logger::Info("memory",
+               "event=state_wait_shortfall needed_bytes=" +
+                   std::to_string(needed_bytes) +
+                   " chargeable_bytes=" + std::to_string(chargeable) +
+                   " reclaimable_bytes=" + std::to_string(reclaimable));
+}
+}  // namespace
+
 std::optional<TextRunnerPool::StateTicket> TextRunnerPool::ReserveState(
     std::size_t tokens, std::span<const TextRunnerToken> prompt,
     const TextPromptContext* context) {
@@ -2103,8 +2127,12 @@ std::optional<TextRunnerPool::StateTicket> TextRunnerPool::ReserveState(
     // Waiters retry on every scheduler turn: skip the prefix lookup when
     // even everything reclaimable would not cover them.
     const auto& ledger = mem::StateLedger::Process();
-    if (ledger.ChargeableBytes() + cache.ReclaimableStateBytes() < bytes ||
-        !cache.ReclaimState(bytes, prompt, context,
+    const auto reclaimable = cache.ReclaimableStateBytes();
+    if (ledger.ChargeableBytes() + reclaimable < bytes) {
+      LogStateWaitShortfall(bytes, ledger.ChargeableBytes(), reclaimable);
+      return std::nullopt;
+    }
+    if (!cache.ReclaimState(bytes, prompt, context,
                             ComponentTextCache::kStateWriteWait))
       return std::nullopt;
     ticket.reservation = mem::StateReservation(bytes);
