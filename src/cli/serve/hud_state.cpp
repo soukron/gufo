@@ -35,9 +35,15 @@ struct SamplePoint {
   double disk_read_bps{0.0};
 };
 
+/// Baseline snapshot for one session slot's live decode rate.
+struct SlotSample {
+  std::int64_t last_ms{0};
+  std::uint64_t last_tokens{0};
+};
+
 /// Deltas between successive `/hud/api/state` polls: live decode/prefill
 /// rates from the process-wide token counters, host CPU and whole-disk I/O
-/// from /proc.
+/// from /proc, plus the per-slot generated-token baselines.
 struct Sampler {
   std::int64_t last_ms{0};
   std::uint64_t last_gen_tokens{0};
@@ -46,6 +52,7 @@ struct Sampler {
   std::uint64_t last_cpu_total{0};
   std::uint64_t last_disk_read_sectors{0};
   std::uint64_t last_disk_write_sectors{0};
+  std::vector<SlotSample> slots;
   std::vector<SamplePoint> history;
 };
 
@@ -312,25 +319,48 @@ json::Value HudStateJson(const TextGenerationBackend& backend) {
     sampler.history.resize(kHudHistoryPoints);
   }
 
-  // Model and session context.
+  // Model and session context. Per-slot live decode rates diff the session's
+  // own generated-token counter between polls; freed slots (and slots still
+  // prefilling) clear the baseline so a new request never diffs against the
+  // previous request's final count.
   const auto sessions = backend.session_states();
   const std::uint32_t context = backend.max_context();
   std::size_t used_tokens = 0;
   bool speculative = false;
   std::size_t reading_sessions = 0;
   std::size_t generating_sessions = 0;
-  for (const auto& session : sessions) {
+  std::vector<double> slot_rates(sessions.size(), 0.0);
+  auto& slot_samples = sampler.slots;
+  slot_samples.resize(sessions.size());
+  for (std::size_t index = 0; index < sessions.size(); ++index) {
+    const auto& session = sessions[index];
     used_tokens += session.prompt_tokens + session.generated_tokens;
     speculative = speculative || session.speculative;
-    if (session.processing) {
+    auto& sample = slot_samples[index];
+    if (!session.processing) {
+      sample.last_ms = 0;
+      sample.last_tokens = 0;
+      continue;
+    }
+    if (session.processed_prompt_tokens + session.cached_prompt_tokens <
+        session.prompt_tokens) {
       // Prompt still being prefilled (cached tokens never go through the
-      // processor), or generating once it is fully read.
-      if (session.processed_prompt_tokens + session.cached_prompt_tokens <
-          session.prompt_tokens) {
-        ++reading_sessions;
-      } else {
-        ++generating_sessions;
-      }
+      // processor): nothing to diff yet.
+      ++reading_sessions;
+      sample.last_ms = 0;
+      sample.last_tokens = 0;
+      continue;
+    }
+    ++generating_sessions;
+    if (session.generated_tokens > 0) {
+      slot_rates[index] = hud_detail::SlotRateSince(
+          sample.last_ms, sample.last_tokens, now_ms, session.generated_tokens);
+      sample.last_ms = now_ms;
+      sample.last_tokens = session.generated_tokens;
+    } else {
+      // Decoding has not produced a token yet: start the baseline here.
+      sample.last_ms = now_ms;
+      sample.last_tokens = 0;
     }
   }
   double kv_pct = 0.0;
@@ -429,6 +459,28 @@ json::Value HudStateJson(const TextGenerationBackend& backend) {
   prom["deferred"] = detail::RequestsDeferred().load(std::memory_order_relaxed);
   prom["reading"] = static_cast<std::int64_t>(reading_sessions);
   prom["generating"] = static_cast<std::int64_t>(generating_sessions);
+  // One entry per session slot: live state, per-slot decode rate and the
+  // request's generated-token count so far (zero when idle).
+  json::Value slots_json = json::Value::array();
+  for (std::size_t index = 0; index < sessions.size(); ++index) {
+    const auto& session = sessions[index];
+    json::Value entry = json::Value::object();
+    entry["idx"] = static_cast<std::int64_t>(index);
+    std::string state = "idle";
+    if (session.processing) {
+      state = session.processed_prompt_tokens + session.cached_prompt_tokens <
+                      session.prompt_tokens
+                  ? "reading"
+                  : "generating";
+    }
+    entry["state"] = state;
+    entry["decode_tps"] = slot_rates[index] > 0.0
+                              ? json::Value(slot_rates[index])
+                              : json::Value();
+    entry["tokens"] = static_cast<std::int64_t>(session.generated_tokens);
+    slots_json.push_back(std::move(entry));
+  }
+  prom["sessions"] = std::move(slots_json);
   prom["gpu_busy"] =
       gpu.busy_pct >= 0 ? json::Value(gpu.busy_pct) : json::Value();
   prom["gtt_used"] = static_cast<std::int64_t>(gpu.gtt_used);

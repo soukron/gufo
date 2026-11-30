@@ -63,6 +63,13 @@ body{background:var(--bg);color:var(--txt);font-family:var(--font);min-height:10
 #sparkTip .sw{width:8px;height:8px;border-radius:2px;display:inline-block}
 #sparkTip .lb{color:var(--dim)}
 #sparkTip .vl{font-weight:600}
+.slots{margin-top:12px;border-top:1px solid var(--line);padding-top:9px}
+.slot{display:flex;align-items:center;gap:9px;font-size:12px;color:var(--dim);padding:3px 0}
+.slot .dot{width:7px;height:7px;border-radius:50%;flex:none}
+.slot .sid{width:20px;color:var(--faint);font-weight:600}
+.slot .st{width:82px}
+.slot b{margin-left:auto;color:var(--txt);font-weight:600}
+.slot .tok{width:56px;text-align:right;color:var(--faint)}
 .g{color:var(--green)}.t{color:var(--teal)}.b{color:var(--blue)}.a{color:var(--amber)}.r{color:var(--red)}
 
 /* ---------- bottom row ---------- */
@@ -107,6 +114,7 @@ tr:last-child td{border-bottom:none}
       <span class="pill c-green" data-p="gen"><i class="dot"></i>Generating</span>
       <span class="pill c-amber" data-p="queued"><i class="dot"></i>Queued</span>
       <span class="pill c-red" data-p="error"><i class="dot"></i>Error</span>
+      <span class="pill c-teal" id="pSess" style="margin-left:10px"><i class="dot"></i><span id="pSessTxt">—</span></span>
     </div>
   </div>
   <div class="row2">
@@ -137,7 +145,8 @@ tr:last-child td{border-bottom:none}
     <div class="duo">
       <div>
         <div class="big mono-num g" id="sDec">—<span class="unit">t/s</span></div>
-        <div class="sub">Decode · instant</div>
+        <div class="sub">Decode · all sessions</div>
+        <div class="sub mono-num" id="sDecPer" style="color:var(--faint)">—</div>
         <div class="sub mono-num" id="sDecRange" style="color:var(--faint)">—</div>
       </div>
       <div>
@@ -147,6 +156,7 @@ tr:last-child td{border-bottom:none}
       </div>
     </div>
     <svg class="spark" id="spDec" preserveAspectRatio="none" viewBox="0 0 200 38"></svg>
+    <div class="slots" id="slotRows"></div>
   </div>
 
   <div class="card">
@@ -334,12 +344,17 @@ function render(d){
 
   // state
   const reading=p.reading||0, generating=p.generating||0, deferred=p.deferred||0;
+  const active=reading+generating;
   const lost=(p.device_lost||0)>0;
   const st=lost?'error':deferred>0?'queued':generating>0?'gen':reading>0?'reading':'idle';
-  document.querySelectorAll('.pill').forEach(el=>el.classList.toggle('on',el.dataset.p===st));
+  document.querySelectorAll('.pill[data-p]').forEach(el=>el.classList.toggle('on',el.dataset.p===st));
+  const totalSess=m.sessions||0;
+  $('pSess').classList.toggle('on',active>0);
+  $('pSessTxt').textContent=totalSess?`${active}/${totalSess} sessions`:'—';
   $('stateText').innerHTML=
     st==='queued'?`<b>${nf(deferred)}</b> request(s) queued`:
-    st==='gen'?'<b>Generating…</b>':st==='reading'?'<b>Reading prompt…</b>':
+    st==='gen'?`<b>${nf(generating)}</b> generating${reading?` · ${nf(reading)} reading`:''}`:
+    st==='reading'?`<b>${nf(reading)}</b> reading prompt${generating?` · ${nf(generating)} generating`:''}`:
     st==='error'?'<b class="r">device losses detected</b>':'Waiting for a request';
   const last=reqs[0];
   $('lastReq').innerHTML=last?`last: <b>${nf(last.out)} tokens</b> at <b>${nf(last.decode_tps,1)} tok/s</b>`:'';
@@ -364,9 +379,23 @@ function render(d){
 
   // speed
   $('sDec').innerHTML=nf(p.decode_now,1)+'<span class="unit">t/s</span>';
+  $('sDecPer').textContent=(p.decode_now!=null&&active>0)
+    ?`≈ ${nf(p.decode_now/active,1)} t/s per session · ${nf(active)} active`:'';
   $('sPre').innerHTML=nf(p.prefill_now,0)+'<span class="unit">t/s</span>';
   $('sDecRange').textContent=p.decode_min!=null?`30 min: ${nf(p.decode_min,0)} – ${nf(p.decode_max,0)} t/s`:'';
   $('sPreRange').textContent=p.prefill_min!=null?`30 min: ${nf(p.prefill_min,0)} – ${nf(p.prefill_max,0)} t/s`:'';
+
+  // per-session rows: one per slot, live state and decode rate.
+  const SLOT_COL={idle:'var(--faint)',reading:'var(--blue)',generating:'var(--green)'};
+  $('slotRows').innerHTML=(p.sessions||[]).map(s=>{
+    const col=SLOT_COL[s.state]||'var(--faint)';
+    const rate=s.state==='idle'?'—':(s.decode_tps!=null?nf(s.decode_tps,1)+' t/s':'starting…');
+    return `<div class="slot"><i class="dot" style="background:${col}"></i>`
+      +`<span class="sid mono-num">S${(s.idx||0)+1}</span>`
+      +`<span class="st" style="color:${col}">${s.state}</span>`
+      +`<b class="mono-num">${rate}</b>`
+      +`<span class="tok mono-num">${kfmt(s.tokens||0)}</span></div>`;
+  }).join('');
 
   // gpu
   $('gBusy').innerHTML=nf(p.gpu_busy)+'<span class="unit">%</span>';

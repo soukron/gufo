@@ -1106,6 +1106,11 @@ endfunction()
   add_test(NAME http_server_test COMMAND http_server_test)
   set_tests_properties(http_server_test PROPERTIES LABELS "cpu;server;http" TIMEOUT 30)
 
+  add_executable(hud_state_test tests/cli/hud_state_test.cpp)
+  target_link_libraries(hud_state_test PRIVATE gufo_http)
+  add_test(NAME hud_state_test COMMAND hud_state_test)
+  set_tests_properties(hud_state_test PROPERTIES LABELS "cpu;server;hud" TIMEOUT 30)
+
   add_executable(http_server_signals_test tests/cli/http_server_signals_test.cpp)
   target_link_libraries(http_server_signals_test PRIVATE gufo_http)
   add_test(NAME http_server_signals_test COMMAND http_server_signals_test)

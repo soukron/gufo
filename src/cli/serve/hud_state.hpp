@@ -60,6 +60,21 @@ inline double TokensPerSecond(std::uint64_t tokens, double ms) {
   }
   return static_cast<double>(tokens) / (ms / 1000.0);
 }
+
+/// Live decode rate of one session slot between two snapshots of the slot's
+/// generated-token counter. Zero when the baseline is missing (idle slot or
+/// first tick) or the counter did not advance; callers keep their own
+/// baseline so a slot that frees up diffs cleanly against its next request
+/// rather than the previous one's final count.
+inline double SlotRateSince(std::int64_t last_ms, std::uint64_t last_tokens,
+                            std::int64_t now_ms, std::uint64_t tokens) {
+  if (last_ms <= 0 || now_ms <= last_ms || tokens <= last_tokens) {
+    return 0.0;
+  }
+  const double seconds = (now_ms - last_ms) / 1000.0;
+  return seconds >= 0.05 ? static_cast<double>(tokens - last_tokens) / seconds
+                         : 0.0;
+}
 }  // namespace hud_detail
 
 /// Records one finished request into the process-wide HUD ring. Called from
